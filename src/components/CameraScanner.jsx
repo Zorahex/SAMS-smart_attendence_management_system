@@ -1,5 +1,6 @@
 import React, { useRef, useState, useEffect } from 'react';
 import { Camera, RefreshCw, AlertCircle, CameraOff } from 'lucide-react';
+import * as faceapi from '@vladmandic/face-api';
 import { biometrics } from '../services/biometrics';
 
 export default function CameraScanner({ 
@@ -13,6 +14,7 @@ export default function CameraScanner({
   const streamRef = useRef(null);
   const animationFrameRef = useRef(null);
   const progressRef = useRef(0);
+  const livenessStartTimeRef = useRef(null);
 
   const [hasCamera, setHasCamera] = useState(true);
   const [cameraPermission, setCameraPermission] = useState('pending'); // 'pending', 'granted', 'denied'
@@ -20,6 +22,7 @@ export default function CameraScanner({
   const [scanProgress, setScanProgress] = useState(0); // 0 to 100
   const [failureMode, setFailureMode] = useState('none');
   const [scanError, setScanError] = useState(null);
+  const [blinkVerified, setBlinkVerified] = useState(false);
 
   // Start video stream
   const startCamera = async () => {
@@ -94,6 +97,73 @@ export default function CameraScanner({
     }
   };
 
+  // Helper to calculate Eye Aspect Ratio (EAR)
+  const calculateEAR = (eyePoints) => {
+    const p1 = eyePoints[0];
+    const p2 = eyePoints[1];
+    const p3 = eyePoints[2];
+    const p4 = eyePoints[3];
+    const p5 = eyePoints[4];
+    const p6 = eyePoints[5];
+    
+    const d_v1 = Math.hypot(p2.x - p6.x, p2.y - p6.y);
+    const d_v2 = Math.hypot(p3.x - p5.x, p3.y - p5.y);
+    const d_h = Math.hypot(p1.x - p4.x, p1.y - p4.y);
+    
+    return (d_v1 + d_v2) / (2.0 * d_h);
+  };
+
+  // Background real-time liveness (blink) check loop
+  useEffect(() => {
+    if (!activeScan || !videoRef.current || failureMode === 'liveness') {
+      setBlinkVerified(false);
+      livenessStartTimeRef.current = null;
+      return;
+    }
+
+    let isSubscribed = true;
+    let eyesClosed = false;
+
+    const detectLiveness = async () => {
+      while (isSubscribed && activeScan && videoRef.current) {
+        try {
+          const detection = await faceapi.detectSingleFace(
+            videoRef.current,
+            new faceapi.TinyFaceDetectorOptions({ inputSize: 160, scoreThreshold: 0.5 })
+          ).withFaceLandmarks();
+
+          if (detection && isSubscribed) {
+            const landmarks = detection.landmarks.positions;
+            const leftEye = landmarks.slice(36, 42);
+            const rightEye = landmarks.slice(42, 48);
+
+            const leftEAR = calculateEAR(leftEye);
+            const rightEAR = calculateEAR(rightEye);
+            const averageEAR = (leftEAR + rightEAR) / 2;
+
+            // EAR is less than 0.20 when closed, and usually above 0.24 when open
+            if (averageEAR < 0.20) {
+              eyesClosed = true;
+            } else if (eyesClosed && averageEAR > 0.24) {
+              // Eyes reopened after being closed -> Blink detected!
+              eyesClosed = false;
+              setBlinkVerified(true);
+            }
+          }
+        } catch (err) {
+          console.warn('Liveness check error:', err);
+        }
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+    };
+
+    detectLiveness();
+
+    return () => {
+      isSubscribed = false;
+    };
+  }, [activeScan, failureMode]);
+
   // Handle rendering landmark overlay on canvas
   useEffect(() => {
     if (!canvasRef.current) return;
@@ -126,15 +196,23 @@ export default function CameraScanner({
               setScanError('Face too close: Please align face fully within the oval guide.');
               return prev;
             }
-            if (failureMode === 'alignment' && prev >= 75) {
+            if (failureMode === 'alignment' && prev >= 70) {
               setActiveScan(false);
               setScanError('Off-center alignment: Keep head steady and centered.');
               return prev;
             }
-            if (failureMode === 'liveness' && prev >= 90) {
-              setActiveScan(false);
-              setScanError('Liveness verification failed: Spoofing attempt detected. Please blink to verify.');
-              return prev;
+
+            // Check liveness checkpoint
+            if (prev >= 70 && !blinkVerified) {
+              if (!livenessStartTimeRef.current) {
+                livenessStartTimeRef.current = Date.now();
+              } else if (Date.now() - livenessStartTimeRef.current > 10000 || failureMode === 'liveness') {
+                setActiveScan(false);
+                setScanError('Liveness verification failed: Spoofing timeout. Please blink to verify.');
+                livenessStartTimeRef.current = null;
+                return prev;
+              }
+              return 70;
             }
 
             if (prev >= 100) {
@@ -146,7 +224,7 @@ export default function CameraScanner({
           });
         }
         
-        biometrics.drawFaceLandmarks(ctx, canvas.width, canvas.height, progressRef.current);
+        biometrics.drawFaceLandmarks(ctx, canvas.width, canvas.height, progressRef.current, !scanError);
       }
       animationFrameRef.current = requestAnimationFrame(renderLoop);
     };
@@ -159,7 +237,7 @@ export default function CameraScanner({
         cancelAnimationFrame(animationFrameRef.current);
       }
     };
-  }, [activeScan, failureMode]);
+  }, [activeScan, failureMode, blinkVerified]);
 
   const handleTriggerScan = () => {
     if (activeScan) return;
@@ -193,15 +271,15 @@ export default function CameraScanner({
         return { label: 'Pending', color: 'var(--text-muted)' };
 
       case 'alignment':
-        if (scanError && failureMode === 'alignment' && scanProgress >= 75) return { label: 'Failed', color: 'var(--danger)' };
-        if (scanProgress >= 75) return { label: 'Passed', color: 'var(--success)' };
+        if (scanError && failureMode === 'alignment' && scanProgress >= 70) return { label: 'Failed', color: 'var(--danger)' };
+        if (scanProgress >= 70) return { label: 'Passed', color: 'var(--success)' };
         if (activeScan && scanProgress >= 50) return { label: 'Checking...', color: 'var(--warning)', isChecking: true };
         return { label: 'Pending', color: 'var(--text-muted)' };
 
       case 'liveness':
-        if (scanError && failureMode === 'liveness' && scanProgress >= 90) return { label: 'Failed', color: 'var(--danger)' };
-        if (scanProgress >= 90) return { label: 'Passed', color: 'var(--success)' };
-        if (activeScan && scanProgress >= 75) return { label: 'Blink Now...', color: 'var(--warning)', isChecking: true };
+        if (scanError && (failureMode === 'liveness' || !blinkVerified) && scanProgress >= 70) return { label: 'Failed', color: 'var(--danger)' };
+        if (blinkVerified || scanProgress > 70) return { label: 'Passed', color: 'var(--success)' };
+        if (activeScan && scanProgress >= 70) return { label: 'Blink Now...', color: 'var(--warning)', isChecking: true };
         return { label: 'Pending', color: 'var(--text-muted)' };
 
       default:
@@ -364,9 +442,11 @@ export default function CameraScanner({
         <div className="scan-instruction">
           <span className="scan-instruction-text">
             {activeScan 
-              ? `Running biometric check...` 
+              ? (scanProgress >= 70 && !blinkVerified 
+                  ? "Liveness Check: Please blink your eyes." 
+                  : "Running biometric check...") 
               : scanError 
-                ? `Verification failed. Adjust and retry.`
+                ? "Verification failed. Adjust and retry."
                 : instructionText}
           </span>
         </div>

@@ -71,8 +71,8 @@ export const biometrics = {
     return bestMatch;
   },
 
-  // Renders a high-tech face landmark grid overlay on the camera canvas
-  drawFaceLandmarks: (ctx, width, height, progress) => {
+  // Renders a clean, minimalist face alignment guide
+  drawFaceLandmarks: (ctx, width, height, progress, isAligned = true) => {
     ctx.clearRect(0, 0, width, height);
 
     // Oval Guide center and radius
@@ -81,118 +81,32 @@ export const biometrics = {
     const rx = width * 0.28;
     const ry = height * 0.35;
 
-    // Draw scanning glow line
-    const scanY = cy - ry + (ry * 2) * (0.5 + 0.5 * Math.sin(progress * 0.05));
-    ctx.strokeStyle = 'rgba(16, 185, 129, 0.4)';
-    ctx.lineWidth = 2;
+    // Draw glowing oval guide
+    ctx.save();
+    ctx.shadowBlur = 6;
+    ctx.shadowColor = isAligned ? '#10b981' : '#ef4444';
+    ctx.strokeStyle = isAligned ? '#10b981' : '#ef4444';
+    ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.moveTo(cx - rx, scanY);
-    ctx.lineTo(cx + rx, scanY);
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, 2 * Math.PI);
     ctx.stroke();
+    ctx.restore();
 
-    // Glow effect
-    ctx.shadowBlur = 10;
-    ctx.shadowColor = '#10b981';
-
-    // Face contour points
-    ctx.fillStyle = '#10b981';
-    ctx.strokeStyle = '#10b981';
-    ctx.lineWidth = 1;
-
-    // Let's add slight noise to simulate tracking jitter
-    const jitter = () => (Math.sin(progress + Math.random()) * 1.5);
-
-    // Define face features relative to center
-    const features = {
-      jaw: [
-        [-1.2, -0.2], [-1.0, 0.3], [-0.7, 0.8], [-0.3, 1.1],
-        [0, 1.2],
-        [0.3, 1.1], [0.7, 0.8], [1.0, 0.3], [1.2, -0.2]
-      ],
-      leftEyebrow: [[-0.8, -0.5], [-0.5, -0.6], [-0.2, -0.5]],
-      rightEyebrow: [[0.2, -0.5], [0.5, -0.6], [0.8, -0.5]],
-      noseBridge: [[0, -0.4], [0, -0.1], [0, 0.1]],
-      noseTip: [[-0.2, 0.25], [0, 0.3], [0.2, 0.25]],
-      leftEye: [[-0.5, -0.25], [-0.4, -0.3], [-0.3, -0.25], [-0.4, -0.2]],
-      rightEye: [[0.3, -0.25], [0.4, -0.3], [0.5, -0.25], [0.4, -0.2]],
-      outerMouth: [
-        [-0.4, 0.6], [-0.2, 0.5], [0, 0.52], [0.2, 0.5], [0.4, 0.6],
-        [0.2, 0.7], [0, 0.72], [-0.2, 0.7]
-      ]
-    };
-
-    // Draw features
-    Object.keys(features).forEach(featureName => {
-      const points = features[featureName];
-      ctx.beginPath();
-      
-      points.forEach((pt, idx) => {
-        const x = cx + pt[0] * rx * 0.6 + jitter();
-        const y = cy + pt[1] * ry * 0.6 + jitter();
-
-        if (idx === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-        
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(x, y, 2.5, 0, 2 * Math.PI);
-        ctx.fill();
-        ctx.restore();
-      });
-
-      if (featureName.includes('Eye') || featureName === 'outerMouth') {
-        ctx.closePath();
-      }
-      ctx.stroke();
-    });
-
-    // Draw bounding box
-    ctx.shadowBlur = 0;
-    ctx.strokeStyle = 'rgba(16, 185, 129, 0.2)';
-    ctx.strokeRect(cx - rx * 0.9, cy - ry * 0.9, rx * 1.8, ry * 1.8);
-
-    // Draw corner brackets on face bounding box
-    const boxX = cx - rx * 0.9;
-    const boxY = cy - ry * 0.9;
-    const boxW = rx * 1.8;
-    const boxH = ry * 1.8;
-    const bracketLen = 15;
-
-    ctx.strokeStyle = '#10b981';
-    ctx.lineWidth = 3;
+    // Draw a subtle scanline inside the oval guide
+    const scanY = cy - ry + (ry * 2) * (0.5 + 0.5 * Math.sin(progress * 0.04));
     
-    // Top Left
-    ctx.beginPath();
-    ctx.moveTo(boxX, boxY + bracketLen);
-    ctx.lineTo(boxX, boxY);
-    ctx.lineTo(boxX + bracketLen, boxY);
-    ctx.stroke();
-
-    // Top Right
-    ctx.beginPath();
-    ctx.moveTo(boxX + boxW, boxY + bracketLen);
-    ctx.lineTo(boxX + boxW, boxY);
-    ctx.lineTo(boxX + boxW - bracketLen, boxY);
-    ctx.stroke();
-
-    // Bottom Left
-    ctx.beginPath();
-    ctx.moveTo(boxX, boxY + boxH - bracketLen);
-    ctx.lineTo(boxX, boxY + boxH);
-    ctx.lineTo(boxX + bracketLen, boxY + boxH);
-    ctx.stroke();
-
-    // Bottom Right
-    ctx.beginPath();
-    ctx.moveTo(boxX + boxW, boxY + boxH - bracketLen);
-    ctx.lineTo(boxX + boxW, boxY + boxH);
-    ctx.lineTo(boxX + boxW - bracketLen, boxY + boxH);
-    ctx.stroke();
-
-    // Show status info
-    ctx.fillStyle = '#10b981';
-    ctx.font = '500 11px Outfit, Inter, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(`BIOMETRIC FACE MATCH: ${Math.round(85 + Math.random() * 14)}%`, cx, cy - ry - 12);
+    // Ellipse boundary check for scanline: (x - cx)^2 / rx^2 + (y - cy)^2 / ry^2 = 1
+    const dy = scanY - cy;
+    const hDistSq = rx * rx * (1 - (dy * dy) / (ry * ry));
+    
+    if (hDistSq > 0) {
+      const hDist = Math.sqrt(hDistSq);
+      ctx.strokeStyle = isAligned ? 'rgba(16, 185, 129, 0.25)' : 'rgba(239, 68, 68, 0.25)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx - hDist, scanY);
+      ctx.lineTo(cx + hDist, scanY);
+      ctx.stroke();
+    }
   }
 };
